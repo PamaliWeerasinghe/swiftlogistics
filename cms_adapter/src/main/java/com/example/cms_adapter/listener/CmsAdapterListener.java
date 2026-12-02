@@ -25,7 +25,8 @@ public class CmsAdapterListener {
     private final RabbitTemplate rabbitTemplate;
     private final WebClient webClient;
 
-    private static final String CMS_SOAP_URL = "http://localhost:8080/mock-cms/services/OrderService";
+    @org.springframework.beans.factory.annotation.Value("${cms.soap.url:http://localhost:8080/mock-cms/services/OrderService}")
+    private String cmsSoapUrl;
 
     @Autowired
     public CmsAdapterListener(RabbitTemplate rabbitTemplate){
@@ -44,7 +45,7 @@ public class CmsAdapterListener {
             System.out.println("\n [CMS Adapter] Sending SOAP/XML to CMS...");
 
             String cmsResponse = this.webClient.post()
-                    .uri(CMS_SOAP_URL)
+                    .uri(cmsSoapUrl)
                     .contentType(MediaType.TEXT_XML)
                     .bodyValue(soapXmlPayload)
                     .retrieve()

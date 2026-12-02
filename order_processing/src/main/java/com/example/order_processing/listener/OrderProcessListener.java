@@ -29,6 +29,12 @@ public class OrderProcessListener {
 
     private final RabbitTemplate rabbitTemplate;
 
+    @org.springframework.beans.factory.annotation.Value("${cms.url:http://localhost:8080}")
+    private String cmsUrl;
+
+    @org.springframework.beans.factory.annotation.Value("${wms.tcp.host:localhost}")
+    private String wmsTcpHost;
+
     @Autowired
     public OrderProcessListener(RabbitTemplate rabbitTemplate){
         this.rabbitTemplate = rabbitTemplate;
@@ -57,7 +63,7 @@ public class OrderProcessListener {
 
             if ("WMS".equals(failedStage)) {
                 webClient.post()
-                        .uri("http://localhost:8080/api/mock-cms/compensate/" + orderId)
+                        .uri(cmsUrl + "/api/mock-cms/compensate/" + orderId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .bodyValue(Map.of("orderId", orderId, "clientId", clientId, "reason", reason))
                         .retrieve()
@@ -67,14 +73,14 @@ public class OrderProcessListener {
 
             if ("ROS".equals(failedStage)) {
                 webClient.post()
-                        .uri("http://localhost:8080/api/mock-cms/compensate/" + orderId)
+                        .uri(cmsUrl + "/api/mock-cms/compensate/" + orderId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .bodyValue(Map.of("orderId", orderId, "clientId", clientId, "reason", reason))
                         .retrieve()
                         .toBodilessEntity()
                         .block();
 
-                try (Socket socket = new Socket("localhost", 9090);
+                try (Socket socket = new Socket(wmsTcpHost, 9090);
                      BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8))) {
                     socket.setSoTimeout(3000);
                     writer.write("WMS_CANCEL|" + orderId + "\n");

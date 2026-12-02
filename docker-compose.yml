@@ -12,6 +12,199 @@ services:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
       timeout: 5s
-      retries: 6
+      retries: 5
       start_period: 20s
-    restart: unless-stopped
+    networks:
+      - swiftlogistics-net
+
+  api-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      args:
+        SERVICE_DIR: api-gateway
+    ports:
+      - "8000:8000"
+    environment:
+      ORDER_INTAKE_URL: http://order-intake:8001
+      NOTIFICATION_TRACKING_URL: http://notification-tracking-service:8007
+      ROUTE_DRIVER_URL: http://route-driver-service:8006
+    networks:
+      - swiftlogistics-net
+
+  order-intake:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      args:
+        SERVICE_DIR: order_intake
+    ports:
+      - "8001:8001"
+    environment:
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_PORT: 5672
+      SPRING_RABBITMQ_USERNAME: guest
+      SPRING_RABBITMQ_PASSWORD: guest
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - swiftlogistics-net
+
+  order-processing:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      args:
+        SERVICE_DIR: order_processing
+    ports:
+      - "8002:8002"
+    environment:
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_PORT: 5672
+      SPRING_RABBITMQ_USERNAME: guest
+      SPRING_RABBITMQ_PASSWORD: guest
+      CMS_URL: http://cms:8080
+      WMS_TCP_HOST: mock-wms-system
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - swiftlogistics-net
+
+  cms-adapter:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      args:
+        SERVICE_DIR: cms_adapter
+    ports:
+      - "8003:8003"
+    environment:
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_PORT: 5672
+      SPRING_RABBITMQ_USERNAME: guest
+      SPRING_RABBITMQ_PASSWORD: guest
+      CMS_SOAP_URL: http://cms:8080/mock-cms/services/OrderService
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - swiftlogistics-net
+
+  wms-adapter:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      args:
+        SERVICE_DIR: wms_adapter
+    ports:
+      - "8004:8004"
+    environment:
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_PORT: 5672
+      SPRING_RABBITMQ_USERNAME: guest
+      SPRING_RABBITMQ_PASSWORD: guest
+      WMS_TCP_HOST: mock-wms-system
+      WMS_TCP_PORT: 9090
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - swiftlogistics-net
+
+  ros-adapter:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      args:
+        SERVICE_DIR: ros-adapter
+    ports:
+      - "8005:8005"
+    environment:
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_PORT: 5672
+      SPRING_RABBITMQ_USERNAME: guest
+      SPRING_RABBITMQ_PASSWORD: guest
+      ROS_API_URL: http://mock-ros-cloud:8082/api/v1/routes/optimize
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - swiftlogistics-net
+
+  route-driver-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      args:
+        SERVICE_DIR: route-driver-service
+    ports:
+      - "8006:8006"
+    environment:
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_PORT: 5672
+      SPRING_RABBITMQ_USERNAME: guest
+      SPRING_RABBITMQ_PASSWORD: guest
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - swiftlogistics-net
+
+  notification-tracking-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      args:
+        SERVICE_DIR: notification-tracking-service
+    ports:
+      - "8007:8007"
+    environment:
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_PORT: 5672
+      SPRING_RABBITMQ_USERNAME: guest
+      SPRING_RABBITMQ_PASSWORD: guest
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - swiftlogistics-net
+
+  cms:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      args:
+        SERVICE_DIR: CMS
+    ports:
+      - "8080:8080"
+    networks:
+      - swiftlogistics-net
+
+  mock-wms-system:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      args:
+        SERVICE_DIR: mock-wms-system
+    ports:
+      - "8081:8081"
+      - "9090:9090"
+    networks:
+      - swiftlogistics-net
+
+  mock-ros-cloud:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      args:
+        SERVICE_DIR: mock-ros-cloud
+    ports:
+      - "8082:8082"
+    networks:
+      - swiftlogistics-net
+
+networks:
+  swiftlogistics-net:
+    driver: bridge

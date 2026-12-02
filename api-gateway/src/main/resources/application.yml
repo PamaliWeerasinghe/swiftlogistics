@@ -35,15 +35,15 @@ spring:
             - AddResponseHeader=X-Frame-Options, SAMEORIGIN
           routes:
             - id: order-intake-route
-              uri: http://localhost:8001
+              uri: ${ORDER_INTAKE_URL:http://localhost:8001}
               predicates:
                 - Path=/api/v1/orders,/api/v1/orders/**,/api/orders/**
             - id: notification-tracking-route
-              uri: http://localhost:8007
+              uri: ${NOTIFICATION_TRACKING_URL:http://localhost:8007}
               predicates:
                 - Path=/api/tracking/**
             - id: route-driver-route
-              uri: http://localhost:8006
+              uri: ${ROUTE_DRIVER_URL:http://localhost:8006}
               predicates:
                 - Path=/api/driver/**
 

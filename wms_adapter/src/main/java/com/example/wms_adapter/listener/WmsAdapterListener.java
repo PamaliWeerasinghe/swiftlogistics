@@ -24,8 +24,11 @@ import java.util.concurrent.ConcurrentHashMap;
 public class WmsAdapterListener {
 
     private static final String WMS_ADAPTER_QUEUE = "wms.adapter.queue";
-    private static final String WMS_TCP_HOST = "localhost";
-    private static final int WMS_TCP_PORT = 9090;
+    @org.springframework.beans.factory.annotation.Value("${wms.tcp.host:localhost}")
+    private String wmsTcpHost;
+
+    @org.springframework.beans.factory.annotation.Value("${wms.tcp.port:9090}")
+    private int wmsTcpPort;
     private static final int SOCKET_TIMEOUT_MS = 3000;
     private static final ConcurrentHashMap<String, Integer> RETRY_COUNTS = new ConcurrentHashMap<>();
 
@@ -37,7 +40,7 @@ public class WmsAdapterListener {
         System.out.println("\n📦 [WMS ADAPTER] Picked up Order: " + orderDTO.getOrderId() + " from Queue.");
 
         try (Socket socket = new Socket()) {
-            socket.connect(new java.net.InetSocketAddress(WMS_TCP_HOST, WMS_TCP_PORT), SOCKET_TIMEOUT_MS);
+            socket.connect(new java.net.InetSocketAddress(wmsTcpHost, wmsTcpPort), SOCKET_TIMEOUT_MS);
             socket.setSoTimeout(SOCKET_TIMEOUT_MS);
 
             try (BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));

@@ -1,0 +1,22 @@
+FROM eclipse-temurin:21-jdk-alpine AS build
+
+ARG SERVICE_DIR
+WORKDIR /app
+
+COPY ${SERVICE_DIR}/.mvn /app/${SERVICE_DIR}/.mvn
+COPY ${SERVICE_DIR}/mvnw /app/${SERVICE_DIR}/mvnw
+COPY ${SERVICE_DIR}/pom.xml /app/${SERVICE_DIR}/pom.xml
+RUN cd /app/${SERVICE_DIR} && chmod +x mvnw && ./mvnw -B dependency:go-offline
+
+COPY ${SERVICE_DIR}/src /app/${SERVICE_DIR}/src
+RUN cd /app/${SERVICE_DIR} && ./mvnw -B package -DskipTests
+
+FROM eclipse-temurin:21-jre-alpine AS runtime
+
+ARG SERVICE_DIR
+WORKDIR /app
+COPY --from=build /app/${SERVICE_DIR}/target/ /tmp/target/
+RUN JAR_FILE=$(find /tmp/target -maxdepth 1 -type f -name '*.jar' ! -name '*.jar.original' | head -n 1) && \
+    test -n "$JAR_FILE" && cp "$JAR_FILE" app.jar && rm -rf /tmp/target
+
+ENTRYPOINT ["java", "-jar", "/app/app.jar"]
