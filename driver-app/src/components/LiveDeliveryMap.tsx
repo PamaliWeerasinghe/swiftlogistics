@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
+import { GATEWAY_BASE_URL } from '../api/driverGateway';
 
 interface LiveDeliveryMapProps {
     orderId: string;
@@ -123,7 +124,7 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
                 mapInstanceRef.current?.panTo([currentLat, currentLng], { animate: true });
 
                 // Push live GPS telemetry through API Gateway (:8000)
-                fetch(`http://localhost:8000/api/driver/manifests/${orderId}/location`, {
+                fetch(`${GATEWAY_BASE_URL}/api/driver/manifests/${orderId}/location`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ lat: currentLat, lng: currentLng }),
