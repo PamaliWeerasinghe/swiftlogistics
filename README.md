@@ -3,7 +3,6 @@
 SwiftLogistics is a distributed logistics and order-fulfillment platform that demonstrates a microservice saga, asynchronous RabbitMQ messaging, and integration with mock legacy CMS and WMS systems.
 
 ## Features
-
 - Client order submission and live order tracking
 - Driver manifests, delivery status updates, rerouting, and proof of delivery
 - REST, SOAP/XML, and TCP-style protocol adapters
