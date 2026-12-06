@@ -1,4 +1,4 @@
-export const GATEWAY_BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/+$/, '');
+export const GATEWAY_BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
 
 export type DeliveryStatus = 'ASSIGNED' | 'IN_TRANSIT' | 'ROUTE_UPDATED' | 'DELIVERED' | 'FAILED_ATTEMPT';
 

@@ -21,6 +21,7 @@ spring:
                   - "http://localhost:5174"
                 allowedOriginPatterns:
                   - "https://*.vercel.app"
+                  - "https://*.trycloudflare.com"
                 allowedMethods:
                   - GET
                   - POST
