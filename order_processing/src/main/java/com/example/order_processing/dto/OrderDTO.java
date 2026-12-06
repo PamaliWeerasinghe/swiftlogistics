@@ -26,4 +26,16 @@ public class OrderDTO implements Serializable {
     public String getAddress() {
         return address;
     }
+
+    public void setOrderId(String orderId) {
+        this.orderId = orderId;
+    }
+
+    public void setClientId(String clientId) {
+        this.clientId = clientId;
+    }
+
+    public void setAddress(String address) {
+        this.address = address;
+    }
 }
