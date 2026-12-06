@@ -3,4 +3,5 @@
 **/*.iml
 **/node_modules/
 **/dist/
+**/effective-pom
 **/data/*.json

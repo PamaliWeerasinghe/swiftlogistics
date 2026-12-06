@@ -13,14 +13,15 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 
 import java.io.IOException;
+import java.time.Duration;
+import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 @Component
 public class CmsAdapterListener {
     private static final String cms_adapter_queue = "cms.adapter.queue";
     private static final String wms_adapter_queue = "wms.adapter.queue";
-    private static final ConcurrentHashMap<String, Integer> RETRY_COUNTS = new ConcurrentHashMap<>();
+    private static final int MAX_ATTEMPTS = 3;
 
     private final RabbitTemplate rabbitTemplate;
     private final WebClient webClient;
@@ -34,8 +35,14 @@ public class CmsAdapterListener {
         this.webClient = WebClient.builder().build();
     }
 
+    public void getOrdersFromCmsQueue(OrderDTO orderDTO, Channel channel, long tag) throws IOException {
+        getOrdersFromCmsQueue(orderDTO, channel, tag, null);
+    }
+
     @RabbitListener(queues = cms_adapter_queue)
-    public void getOrdersFromCmsQueue(OrderDTO orderDTO, Channel channel, @Header(AmqpHeaders.DELIVERY_TAG) long tag) throws IOException {
+    public void getOrdersFromCmsQueue(OrderDTO orderDTO, Channel channel,
+                                      @Header(AmqpHeaders.DELIVERY_TAG) long tag,
+                                      @Header(name = "x-death", required = false) List<Map<String, Object>> xDeath) throws IOException {
         System.out.println("\n [CMS Adapter] Picked up Order "+orderDTO.getOrderId());
 
         try {
@@ -50,34 +57,49 @@ public class CmsAdapterListener {
                     .bodyValue(soapXmlPayload)
                     .retrieve()
                     .bodyToMono(String.class)
-                    .block();
+                    .block(Duration.ofSeconds(5));
 
             System.out.println("[CMS Adapter] Response to the Legacy CMS" + cmsResponse);
 
+            rabbitTemplate.convertAndSend(RabbitMQConfig.ORDER_TRACKING_QUEUE, Map.of(
+                    "orderId", orderDTO.getOrderId(),
+                    "clientId", orderDTO.getClientId(),
+                    "stage", "CMS_VERIFIED",
+                    "details", "Legacy CMS verified the order",
+                    "eventType", "CMS_VERIFIED"
+            ));
             rabbitTemplate.convertAndSend(wms_adapter_queue, orderDTO);
-            RETRY_COUNTS.remove(orderDTO.getOrderId());
             channel.basicAck(tag, false);
 
         } catch (Exception e) {
             String orderId = orderDTO.getOrderId();
-            int attempts = RETRY_COUNTS.merge(orderId, 1, Integer::sum);
+            int attempt = getAttempt(xDeath);
             String reason = "CMS SOAP call failed: " + e.getMessage();
 
-            if (attempts <= 3) {
-                System.out.println("⚠️ [CMS Adapter] Retry " + attempts + " for order " + orderId + " after temporary failure.");
-                try {
-                    Thread.sleep(1500);
-                } catch (InterruptedException interruptedException) {
-                    Thread.currentThread().interrupt();
-                }
-                channel.basicNack(tag, false, true);
+            if (attempt < MAX_ATTEMPTS) {
+                System.out.println("⚠️ [CMS Adapter] Retry " + (attempt + 1) + " for order " + orderId + " after temporary failure.");
+                rabbitTemplate.convertAndSend(RabbitMQConfig.CMS_RETRY_QUEUE, orderDTO);
+                channel.basicAck(tag, false);
                 return;
             }
 
             publishCompensation(orderDTO, "CMS", reason);
-            RETRY_COUNTS.remove(orderId);
             channel.basicAck(tag, false);
         }
+    }
+
+    private int getAttempt(List<Map<String, Object>> xDeath) {
+        if (xDeath == null) {
+            return 1;
+        }
+        long retries = 0;
+        for (Map<String, Object> death : xDeath) {
+            Object count = death.get("count");
+            if (count instanceof Number number) {
+                retries += number.longValue();
+            }
+        }
+        return (int) retries + 1;
     }
 
     private void publishCompensation(OrderDTO orderDTO, String failedStage, String reason) {
@@ -89,8 +111,7 @@ public class CmsAdapterListener {
         );
 
         rabbitTemplate.convertAndSend(RabbitMQConfig.ORDER_COMPENSATION_QUEUE, compensation);
-        rabbitTemplate.convertAndSend(RabbitMQConfig.ORDER_DLQ, compensation);
-        rabbitTemplate.convertAndSend("order.tracking.queue", Map.of(
+        rabbitTemplate.convertAndSend(RabbitMQConfig.ORDER_TRACKING_QUEUE, Map.of(
                 "orderId", orderDTO.getOrderId(),
                 "clientId", orderDTO.getClientId(),
                 "stage", "FAILED_ATTEMPT",
@@ -99,16 +120,25 @@ public class CmsAdapterListener {
         ));
     }
 
-    private String convertToSoapXml(OrderDTO orderDTO){
+    public static String convertToSoapXml(OrderDTO orderDTO){
         return "<soapenv:Envelope xmlns:soapenv=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:ord=\"http://example.com/order\">\n" +
                 "   <soapenv:Header/>\n" +
                 "   <soapenv:Body>\n" +
                 "      <ord:Order>\n" +
-                "         <ord:OrderId>" + orderDTO.getOrderId() + "</ord:OrderId>\n" +
-                "         <ord:ClientId>" + orderDTO.getClientId() + "</ord:ClientId>\n" +
-                "         <ord:Address>" + orderDTO.getAddress() + "</ord:Address>\n" +
+                "         <ord:OrderId>" + escapeXml(orderDTO.getOrderId()) + "</ord:OrderId>\n" +
+                "         <ord:ClientId>" + escapeXml(orderDTO.getClientId()) + "</ord:ClientId>\n" +
+                "         <ord:Address>" + escapeXml(orderDTO.getAddress()) + "</ord:Address>\n" +
                 "      </ord:Order>\n" +
                 "   </soapenv:Body>\n" +
                 "</soapenv:Envelope>";
+    }
+
+    static String escapeXml(String value) {
+        if (value == null) return "";
+        return value.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&apos;");
     }
 }

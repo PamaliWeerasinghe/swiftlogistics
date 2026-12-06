@@ -1,10 +1,17 @@
 package com.example.mock_ros_cloud.controller;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
@@ -12,9 +19,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 @RestController
-@CrossOrigin(origins = "*")
 public class RosCloudController {
 
+    private static final Path ROUTES_PATH = Path.of("./data/ros-routes.json");
+    private final ObjectMapper objectMapper = new ObjectMapper();
     @Value("${ros.vendor.api-key}")
     private String expectedApiKey;
 
@@ -30,6 +38,38 @@ public class RosCloudController {
 
     // Feature flag to simulate 503 cloud downtime
     private volatile boolean isCloudOnline = true;
+
+    @PostConstruct
+    public void loadRoutes() {
+        try {
+            Files.createDirectories(ROUTES_PATH.getParent());
+            if (Files.exists(ROUTES_PATH)) {
+                List<Map<String, Object>> loaded = objectMapper.readValue(
+                        ROUTES_PATH.toFile(), new TypeReference<List<Map<String, Object>>>() {});
+                optimizedRoutes.clear();
+                optimizedRoutes.addAll(loaded);
+            }
+        } catch (IOException e) {
+            System.err.println("[ROS CLOUD] Failed to load persisted routes: " + e.getMessage());
+        }
+    }
+
+    private synchronized void persistRoutes() {
+        Path temp = null;
+        try {
+            Files.createDirectories(ROUTES_PATH.getParent());
+            temp = Files.createTempFile(ROUTES_PATH.getParent(), ROUTES_PATH.getFileName().toString(), ".tmp");
+            objectMapper.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), optimizedRoutes);
+            Files.move(temp, ROUTES_PATH, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            temp = null;
+        } catch (IOException e) {
+            System.err.println("[ROS CLOUD] Failed to persist routes: " + e.getMessage());
+        } finally {
+            if (temp != null) {
+                try { Files.deleteIfExists(temp); } catch (IOException ignored) { }
+            }
+        }
+    }
 
     // 1. CLOUD REST API ENDPOINT (Called by ros-adapter on port 8005)
     @PostMapping("/api/v1/routes/optimize")
@@ -76,6 +116,7 @@ public class RosCloudController {
         routeRecord.put("waypoints", List.of("SwiftLogistics Central Hub", "Colombo Ring Junction", destination));
 
         optimizedRoutes.add(0, routeRecord);
+        persistRoutes();
 
         System.out.println("🛰️ [MOCK ROS CLOUD] Route Optimized -> RouteID: " + routeId +
                 " | OrderID: " + orderId + " | Vehicle: " + assignedVehicle);

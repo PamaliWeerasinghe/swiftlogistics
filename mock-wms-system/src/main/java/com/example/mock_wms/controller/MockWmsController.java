@@ -31,7 +31,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 @RestController
-@CrossOrigin(origins = "*")
 public class MockWmsController {
 
     private static final Path DISPATCHES_PATH = Path.of("./data/wms-dispatches.json");
@@ -85,14 +84,20 @@ public class MockWmsController {
         }
     }
 
-    private void persistDispatches() {
+    private synchronized void persistDispatches() {
+        Path temp = null;
         try {
             Files.createDirectories(DISPATCHES_PATH.getParent());
-            Path temp = DISPATCHES_PATH.resolveSibling(DISPATCHES_PATH.getFileName() + ".tmp");
+            temp = Files.createTempFile(DISPATCHES_PATH.getParent(), DISPATCHES_PATH.getFileName().toString(), ".tmp");
             objectMapper.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), dispatchLedger);
             Files.move(temp, DISPATCHES_PATH, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            temp = null;
         } catch (IOException e) {
             System.err.println("[WMS] Failed to persist dispatches: " + e.getMessage());
+        } finally {
+            if (temp != null) {
+                try { Files.deleteIfExists(temp); } catch (IOException ignored) { }
+            }
         }
     }
 

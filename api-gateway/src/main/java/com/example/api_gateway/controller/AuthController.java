@@ -20,7 +20,7 @@ public class AuthController {
 
     private static final Set<String> ALLOWED_ROLES = Set.of("CLIENT", "DRIVER");
 
-    @Value("${security.jwt-secret:swift-local-dev-secret}")
+    @Value("${security.jwt-secret:${JWT_SECRET:swift-local-dev-secret}}")
     private String jwtSecret;
 
     @Value("${security.token-ttl-minutes:180}")

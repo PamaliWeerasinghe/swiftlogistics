@@ -26,6 +26,8 @@ services:
     ports:
       - "8000:8000"
     environment:
+      SECURITY_ENFORCE_TOKEN: ${SECURITY_ENFORCE_TOKEN:-true}
+      JWT_SECRET: ${JWT_SECRET:-swift-local-dev-secret}
       ORDER_INTAKE_URL: http://order-intake:8001
       NOTIFICATION_TRACKING_URL: http://notification-tracking-service:8007
       ROUTE_DRIVER_URL: http://route-driver-service:8006
@@ -38,8 +40,8 @@ services:
       dockerfile: Dockerfile.backend
       args:
         SERVICE_DIR: order_intake
-    ports:
-      - "8001:8001"
+    volumes:
+      - ./data:/app/data
     environment:
       SPRING_RABBITMQ_HOST: rabbitmq
       SPRING_RABBITMQ_PORT: 5672
@@ -57,8 +59,6 @@ services:
       dockerfile: Dockerfile.backend
       args:
         SERVICE_DIR: order_processing
-    ports:
-      - "8002:8002"
     environment:
       SPRING_RABBITMQ_HOST: rabbitmq
       SPRING_RABBITMQ_PORT: 5672
@@ -78,8 +78,6 @@ services:
       dockerfile: Dockerfile.backend
       args:
         SERVICE_DIR: cms_adapter
-    ports:
-      - "8003:8003"
     environment:
       SPRING_RABBITMQ_HOST: rabbitmq
       SPRING_RABBITMQ_PORT: 5672
@@ -98,8 +96,6 @@ services:
       dockerfile: Dockerfile.backend
       args:
         SERVICE_DIR: wms_adapter
-    ports:
-      - "8004:8004"
     environment:
       SPRING_RABBITMQ_HOST: rabbitmq
       SPRING_RABBITMQ_PORT: 5672
@@ -119,14 +115,13 @@ services:
       dockerfile: Dockerfile.backend
       args:
         SERVICE_DIR: ros-adapter
-    ports:
-      - "8005:8005"
     environment:
       SPRING_RABBITMQ_HOST: rabbitmq
       SPRING_RABBITMQ_PORT: 5672
       SPRING_RABBITMQ_USERNAME: guest
       SPRING_RABBITMQ_PASSWORD: guest
       ROS_API_URL: http://mock-ros-cloud:8082/api/v1/routes/optimize
+      ROS_API_KEY: ${ROS_API_KEY:-SWIFT-CLOUD-ROS-2026}
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -139,8 +134,8 @@ services:
       dockerfile: Dockerfile.backend
       args:
         SERVICE_DIR: route-driver-service
-    ports:
-      - "8006:8006"
+    volumes:
+      - ./data:/app/data
     environment:
       SPRING_RABBITMQ_HOST: rabbitmq
       SPRING_RABBITMQ_PORT: 5672
@@ -158,8 +153,8 @@ services:
       dockerfile: Dockerfile.backend
       args:
         SERVICE_DIR: notification-tracking-service
-    ports:
-      - "8007:8007"
+    volumes:
+      - ./data:/app/data
     environment:
       SPRING_RABBITMQ_HOST: rabbitmq
       SPRING_RABBITMQ_PORT: 5672
@@ -177,8 +172,8 @@ services:
       dockerfile: Dockerfile.backend
       args:
         SERVICE_DIR: CMS
-    ports:
-      - "8080:8080"
+    volumes:
+      - ./data:/app/data
     networks:
       - swiftlogistics-net
 
@@ -188,9 +183,8 @@ services:
       dockerfile: Dockerfile.backend
       args:
         SERVICE_DIR: mock-wms-system
-    ports:
-      - "8081:8081"
-      - "9090:9090"
+    volumes:
+      - ./data:/app/data
     networks:
       - swiftlogistics-net
 
@@ -200,8 +194,8 @@ services:
       dockerfile: Dockerfile.backend
       args:
         SERVICE_DIR: mock-ros-cloud
-    ports:
-      - "8082:8082"
+    volumes:
+      - ./data:/app/data
     networks:
       - swiftlogistics-net
 

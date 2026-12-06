@@ -2,8 +2,8 @@ server:
   port: 8000
 
 security:
-  enforce-token: false
-  jwt-secret: swift-local-dev-secret
+  enforce-token: ${SECURITY_ENFORCE_TOKEN:true}
+  jwt-secret: ${JWT_SECRET:swift-local-dev-secret}
   token-ttl-minutes: 180
 
 spring:

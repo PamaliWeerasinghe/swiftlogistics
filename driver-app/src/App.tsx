@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Truck,
   MapPin,
@@ -14,9 +14,83 @@ import {
 import {
   fetchDriverManifests,
   submitDeliveryUpdate,
+  login,
 } from './api/driverGateway';
 import type { DriverManifest, DeliveryStatus } from './api/driverGateway';
 import { LiveDeliveryMap } from './components/LiveDeliveryMap';
+
+function SignaturePad({
+  onChange,
+  onClear,
+}: {
+  onChange: (value: string) => void;
+  onClear: () => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const drawingRef = useRef(false);
+
+  const getPoint = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: (event.clientX - rect.left) * (canvas.width / rect.width),
+      y: (event.clientY - rect.top) * (canvas.height / rect.height),
+    };
+  };
+
+  const finishStroke = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!drawingRef.current) return;
+    drawingRef.current = false;
+    event.currentTarget.releasePointerCapture(event.pointerId);
+    onChange(canvasRef.current?.toDataURL('image/png') || '');
+  };
+
+  const clear = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const context = canvas.getContext('2d');
+    context?.clearRect(0, 0, canvas.width, canvas.height);
+    onClear();
+  };
+
+  return (
+    <div className="space-y-1.5">
+      <canvas
+        ref={canvasRef}
+        width={300}
+        height={120}
+        onPointerDown={(event) => {
+          const point = getPoint(event);
+          if (!point) return;
+          event.currentTarget.setPointerCapture(event.pointerId);
+          const context = event.currentTarget.getContext('2d');
+          if (!context) return;
+          context.strokeStyle = '#e2e8f0';
+          context.lineWidth = 2;
+          context.lineCap = 'round';
+          context.beginPath();
+          context.moveTo(point.x, point.y);
+          drawingRef.current = true;
+        }}
+        onPointerMove={(event) => {
+          if (!drawingRef.current) return;
+          const point = getPoint(event);
+          if (!point) return;
+          const context = event.currentTarget.getContext('2d');
+          context?.lineTo(point.x, point.y);
+          context?.stroke();
+        }}
+        onPointerUp={finishStroke}
+        onPointerCancel={finishStroke}
+        className="w-full h-28 bg-slate-900 border border-slate-700 rounded-lg touch-none cursor-crosshair"
+      />
+      <button type="button" onClick={clear} className="text-[11px] text-slate-400 hover:text-white">
+        Clear signature
+      </button>
+    </div>
+  );
+}
 
 export default function App() {
   const [manifests, setManifests] = useState<DriverManifest[]>([]);
@@ -25,6 +99,20 @@ export default function App() {
   const [recipientInputs, setRecipientInputs] = useState<Record<string, string>>({});
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [gatewayConnected, setGatewayConnected] = useState<boolean>(true);
+  const [authenticated, setAuthenticated] = useState<boolean>(() =>
+    sessionStorage.getItem('role') === 'DRIVER' && Boolean(
+      sessionStorage.getItem('token') || sessionStorage.getItem('jwt') ||
+      sessionStorage.getItem('jwtToken') || sessionStorage.getItem('JWT') ||
+      sessionStorage.getItem('authToken')
+    )
+  );
+  const [loginUsername, setLoginUsername] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loggingIn, setLoggingIn] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [signatureInputs, setSignatureInputs] = useState<Record<string, string>>({});
+  const [photoInputs, setPhotoInputs] = useState<Record<string, string>>({});
+  const [failureReasonInputs, setFailureReasonInputs] = useState<Record<string, string>>({});
 
   const loadManifests = async () => {
     try {
@@ -37,10 +125,39 @@ export default function App() {
   };
 
   useEffect(() => {
+    if (!authenticated) return;
     loadManifests();
     const interval = setInterval(loadManifests, 2000);
     return () => clearInterval(interval);
-  }, []);
+  }, [authenticated]);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!loginUsername.trim() || !loginPassword.trim()) return;
+    setLoggingIn(true);
+    setLoginError(null);
+    try {
+      const result = await login(loginUsername.trim(), loginPassword, 'DRIVER');
+      ['token', 'jwt', 'jwtToken', 'JWT', 'authToken'].forEach((key) =>
+        sessionStorage.setItem(key, result.token)
+      );
+      sessionStorage.setItem('role', result.role);
+      sessionStorage.setItem('clientId', loginUsername.trim());
+      setAuthenticated(result.role === 'DRIVER');
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : 'Login failed');
+    } finally {
+      setLoggingIn(false);
+    }
+  };
+
+  const handleLogout = () => {
+    ['token', 'jwt', 'jwtToken', 'JWT', 'authToken', 'role', 'clientId'].forEach((key) =>
+      sessionStorage.removeItem(key)
+    );
+    setAuthenticated(false);
+    setManifests([]);
+  };
 
   const handleStatusChange = async (orderId: string, newStatus: DeliveryStatus) => {
     setUpdatingId(orderId);
@@ -53,11 +170,18 @@ export default function App() {
     } else if (newStatus === 'IN_TRANSIT') {
       formattedPod = note || 'Parcel loaded at Central Hub; vehicle en route';
     } else if (newStatus === 'FAILED_ATTEMPT') {
-      formattedPod = `Delivery Exception: ${note || 'Recipient unavailable at address'}`;
+      const failureReason = failureReasonInputs[orderId] || 'Recipient unavailable';
+      formattedPod = `Delivery Exception: ${failureReason}${note ? ` — ${note}` : ''}`;
     }
 
     try {
-      await submitDeliveryUpdate(orderId, newStatus, formattedPod);
+      await submitDeliveryUpdate(orderId, newStatus, formattedPod, {
+        failureReason: newStatus === 'FAILED_ATTEMPT'
+          ? failureReasonInputs[orderId] || 'Recipient unavailable'
+          : undefined,
+        signatureBase64: signatureInputs[orderId] || undefined,
+        photoProofBase64: photoInputs[orderId] || undefined,
+      });
       await loadManifests();
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Update failed');
@@ -67,13 +191,48 @@ export default function App() {
   };
 
   const activeJobs = manifests.filter(
-      (m) => m.deliveryStatus === 'ASSIGNED' || m.deliveryStatus === 'IN_TRANSIT'
+      (m) => m.deliveryStatus === 'ASSIGNED'
+        || m.deliveryStatus === 'IN_TRANSIT'
+        || m.deliveryStatus === 'ROUTE_UPDATED'
   );
   const completedJobs = manifests.filter(
       (m) => m.deliveryStatus === 'DELIVERED' || m.deliveryStatus === 'FAILED_ATTEMPT'
   );
 
   const displayedList = activeTab === 'ACTIVE' ? activeJobs : completedJobs;
+
+  if (!authenticated) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center px-6">
+        <form onSubmit={handleLogin} className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-2xl space-y-4">
+          <div>
+            <h1 className="text-xl font-bold text-white">SwiftDriver Login</h1>
+            <p className="text-xs text-slate-400 mt-1">Sign in with the DRIVER role.</p>
+          </div>
+          <input
+            type="text"
+            placeholder="Username"
+            value={loginUsername}
+            onChange={(e) => setLoginUsername(e.target.value)}
+            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500"
+            required
+          />
+          <input
+            type="password"
+            placeholder="Password"
+            value={loginPassword}
+            onChange={(e) => setLoginPassword(e.target.value)}
+            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500"
+            required
+          />
+          {loginError && <p className="text-xs text-rose-400">{loginError}</p>}
+          <button type="submit" disabled={loggingIn} className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold py-2.5 rounded-lg text-sm">
+            {loggingIn ? 'Signing in...' : 'Sign in'}
+          </button>
+        </form>
+      </div>
+    );
+  }
 
   return (
       <div className="min-h-screen bg-slate-950 text-slate-100 flex justify-center sm:py-6">
@@ -93,16 +252,19 @@ export default function App() {
               </div>
             </div>
 
-            <span
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
-                    gatewayConnected
-                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                        : 'bg-rose-500/10 text-rose-400 border-rose-500/30'
-                }`}
-            >
-            <RefreshCw className={`w-3 h-3 ${gatewayConnected ? 'animate-spin' : ''}`} />
-              {gatewayConnected ? 'LIVE SYNC' : 'OFFLINE'}
-          </span>
+            <div className="flex items-center gap-2">
+              <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                      gatewayConnected
+                          ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                          : 'bg-rose-500/10 text-rose-400 border-rose-500/30'
+                  }`}
+              >
+                <RefreshCw className={`w-3 h-3 ${gatewayConnected ? 'animate-spin' : ''}`} />
+                {gatewayConnected ? 'LIVE SYNC' : 'OFFLINE'}
+              </span>
+              <button onClick={handleLogout} className="text-[11px] text-slate-400 hover:text-white">Logout</button>
+            </div>
           </header>
 
           {/* Shift Telemetry Summary */}
@@ -189,12 +351,21 @@ export default function App() {
                                           ? 'bg-rose-500/10 text-rose-400 border-rose-500/30'
                                           : job.deliveryStatus === 'IN_TRANSIT'
                                               ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                                              : 'bg-sky-500/10 text-sky-400 border-sky-500/30'
+                                              : job.deliveryStatus === 'ROUTE_UPDATED'
+                                                  ? 'bg-purple-500/10 text-purple-300 border-purple-500/30'
+                                                  : 'bg-sky-500/10 text-sky-400 border-sky-500/30'
                               }`}
                           >
                       {job.deliveryStatus}
                     </span>
                         </div>
+
+                        {(job.deliveryStatus === 'ROUTE_UPDATED' || job.priorityLevel || job.rerouteReason) && (
+                          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-300">
+                            {String(job.priorityLevel || 'URGENT').toUpperCase()}: ROUTE UPDATED
+                            {job.rerouteReason ? ` — ${job.rerouteReason}` : ''}
+                          </div>
+                        )}
 
                         {/* Destination & ROS Telemetry */}
                         <div className="space-y-1.5 text-xs text-slate-300">
@@ -256,6 +427,50 @@ export default function App() {
                                     className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
                                 />
                               </div>
+
+                              <select
+                                  value={failureReasonInputs[job.orderId] || ''}
+                                  onChange={(e) =>
+                                      setFailureReasonInputs({ ...failureReasonInputs, [job.orderId]: e.target.value })
+                                  }
+                                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                              >
+                                <option value="">Failure reason (for Issue)</option>
+                                <option value="Recipient unavailable">Recipient unavailable</option>
+                                <option value="Address not accessible">Address not accessible</option>
+                                <option value="Payment issue">Payment issue</option>
+                                <option value="Parcel damaged">Parcel damaged</option>
+                              </select>
+
+                              <div>
+                                <label className="block text-[11px] text-slate-400 mb-1">Recipient signature</label>
+                                <SignaturePad
+                                  onChange={(value) =>
+                                    setSignatureInputs({ ...signatureInputs, [job.orderId]: value })
+                                  }
+                                  onClear={() =>
+                                    setSignatureInputs({ ...signatureInputs, [job.orderId]: '' })
+                                  }
+                                />
+                              </div>
+
+                              <label className="block text-[11px] text-slate-400">
+                                Photo proof
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  capture="environment"
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    if (!file) return;
+                                    const reader = new FileReader();
+                                    reader.onload = () =>
+                                      setPhotoInputs({ ...photoInputs, [job.orderId]: String(reader.result) });
+                                    reader.readAsDataURL(file);
+                                  }}
+                                  className="mt-1 block w-full text-xs text-slate-300 file:mr-2 file:rounded-lg file:border-0 file:bg-slate-800 file:px-3 file:py-1.5 file:text-xs file:text-slate-200"
+                                />
+                              </label>
 
                               <div className="grid grid-cols-3 gap-2">
                                 <button
