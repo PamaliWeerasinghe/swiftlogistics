@@ -15,6 +15,8 @@ import {
   submitOrder,
   fetchTrackedOrders,
   fetchNotifications,
+  openTrackingStream,
+  login,
 } from './api/gateway';
 import type { TrackedOrder, NotificationAlert } from './api/gateway';
 import { ClientTrackingMap } from './components/ClientTrackingMap';
@@ -33,8 +35,23 @@ function generateOrderId() {
 }
 
 export default function App() {
+  const [authenticated, setAuthenticated] = useState<boolean>(() =>
+    sessionStorage.getItem('role') === 'CLIENT' && Boolean(
+      sessionStorage.getItem('token') || sessionStorage.getItem('jwt') ||
+      sessionStorage.getItem('jwtToken') || sessionStorage.getItem('JWT') ||
+      sessionStorage.getItem('authToken')
+    )
+  );
+  const [loginUsername, setLoginUsername] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginClientId, setLoginClientId] = useState('CLI-COLOMBO-01');
+  const [loggingIn, setLoggingIn] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+
   const [orderId, setOrderId] = useState<string>(generateOrderId);
-  const [clientId, setClientId] = useState<string>('CLI-COLOMBO-01');
+  const [clientId, setClientId] = useState<string>(
+    () => sessionStorage.getItem('clientId') || 'CLI-COLOMBO-01'
+  );
   const [address, setAddress] = useState<string>('42 Galle Face Center Road, Colombo 03');
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -43,24 +60,80 @@ export default function App() {
   const [notifications, setNotifications] = useState<NotificationAlert[]>([]);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
 
+  const filterOrders = (trackedData: TrackedOrder[]) =>
+    trackedData.filter((order) => order.clientId === clientId);
+
   const refreshData = async () => {
     try {
       const [trackedData, alertData] = await Promise.all([
         fetchTrackedOrders(),
         fetchNotifications(),
       ]);
-      setOrders(trackedData);
-      setNotifications(alertData);
+      setOrders(filterOrders(trackedData));
+      setNotifications(alertData.filter((alert) => alert.clientId === clientId));
     } catch {
-      // Gateway temporarily unreachable; silent retry on next poll
+      // Gateway temporarily unreachable; SSE retries and refreshes when available.
     }
   };
 
   useEffect(() => {
+    if (!authenticated) return;
+
     refreshData();
-    const timer = setInterval(refreshData, 2000);
-    return () => clearInterval(timer);
-  }, []);
+    const stream = openTrackingStream((event) => {
+      if (event.orders) {
+        setOrders(filterOrders(Object.values(event.orders)));
+      } else if (event.order) {
+        setOrders((current) => {
+          if (event.order?.clientId !== clientId) return current;
+          const next = current.filter((order) => order.orderId !== event.order?.orderId);
+          return event.order ? [event.order, ...next] : next;
+        });
+      }
+
+      if (event.notifications) {
+        setNotifications(event.notifications.filter(
+          (alert) => alert.clientId === clientId
+        ));
+      } else if (event.notification) {
+        if (event.notification.clientId === clientId) {
+          setNotifications((current) => [event.notification!, ...current]);
+        }
+      }
+    });
+
+    return () => stream.close();
+  }, [authenticated, clientId]);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!loginUsername.trim() || !loginPassword.trim() || !loginClientId.trim()) return;
+
+    setLoggingIn(true);
+    setLoginError(null);
+    try {
+      const result = await login(loginUsername.trim(), loginPassword, 'CLIENT', loginClientId.trim());
+      const keys = ['token', 'jwt', 'jwtToken', 'JWT', 'authToken'];
+      keys.forEach((key) => sessionStorage.setItem(key, result.token));
+      sessionStorage.setItem('role', result.role);
+      sessionStorage.setItem('clientId', loginClientId.trim());
+      setClientId(loginClientId.trim());
+      setAuthenticated(result.role === 'CLIENT');
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : 'Login failed');
+    } finally {
+      setLoggingIn(false);
+    }
+  };
+
+  const handleLogout = () => {
+    ['token', 'jwt', 'jwtToken', 'JWT', 'authToken', 'role', 'clientId'].forEach((key) =>
+      sessionStorage.removeItem(key)
+    );
+    setAuthenticated(false);
+    setOrders([]);
+    setNotifications([]);
+  };
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -91,6 +164,47 @@ export default function App() {
     }
   };
 
+  if (!authenticated) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center px-6">
+        <form onSubmit={handleLogin} className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-2xl space-y-4">
+          <div>
+            <h1 className="text-xl font-bold text-white">Client Portal Login</h1>
+            <p className="text-xs text-slate-400 mt-1">Sign in with the CLIENT role.</p>
+          </div>
+          <input
+            type="text"
+            placeholder="Username"
+            value={loginUsername}
+            onChange={(e) => setLoginUsername(e.target.value)}
+            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500"
+            required
+          />
+          <input
+            type="password"
+            placeholder="Password"
+            value={loginPassword}
+            onChange={(e) => setLoginPassword(e.target.value)}
+            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500"
+            required
+          />
+          <input
+            type="text"
+            placeholder="Client ID"
+            value={loginClientId}
+            onChange={(e) => setLoginClientId(e.target.value)}
+            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500"
+            required
+          />
+          {loginError && <p className="text-xs text-rose-400">{loginError}</p>}
+          <button type="submit" disabled={loggingIn} className="w-full bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-semibold py-2.5 rounded-lg text-sm">
+            {loggingIn ? 'Signing in...' : 'Sign in'}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
   return (
       <div className="min-h-screen bg-slate-950 text-slate-100">
         {/* Top Navigation Bar */}
@@ -110,9 +224,12 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2 text-xs bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 px-3 py-1.5 rounded-full font-medium">
-              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              Live Tracking Sync (2s)
+            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 text-xs bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 px-3 py-1.5 rounded-full font-medium">
+               <RefreshCw className="w-3.5 h-3.5" />
+               Live SSE Tracking
+              </div>
+              <button onClick={handleLogout} className="text-xs text-slate-400 hover:text-white px-2 py-1">Logout</button>
             </div>
           </div>
         </header>
@@ -147,8 +264,8 @@ export default function App() {
                   <input
                       type="text"
                       value={clientId}
-                      onChange={(e) => setClientId(e.target.value)}
-                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3.5 py-2 text-sm text-white focus:outline-none focus:border-sky-500"
+                      readOnly
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3.5 py-2 text-sm text-slate-300"
                       required
                   />
                 </div>

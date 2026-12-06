@@ -17,8 +17,8 @@ import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 @Component
 public class WmsAdapterListener {
@@ -30,13 +30,19 @@ public class WmsAdapterListener {
     @org.springframework.beans.factory.annotation.Value("${wms.tcp.port:9090}")
     private int wmsTcpPort;
     private static final int SOCKET_TIMEOUT_MS = 3000;
-    private static final ConcurrentHashMap<String, Integer> RETRY_COUNTS = new ConcurrentHashMap<>();
+    private static final int MAX_ATTEMPTS = 3;
 
     @Autowired
     private RabbitTemplate rabbitTemplate;
 
+    public void processWarehouseOrder(OrderDTO orderDTO, Channel channel, long tag) throws IOException {
+        processWarehouseOrder(orderDTO, channel, tag, null);
+    }
+
     @RabbitListener(queues = WMS_ADAPTER_QUEUE)
-    public void processWarehouseOrder(OrderDTO orderDTO, Channel channel, @Header(AmqpHeaders.DELIVERY_TAG) long tag) throws IOException {
+    public void processWarehouseOrder(OrderDTO orderDTO, Channel channel,
+                                      @Header(AmqpHeaders.DELIVERY_TAG) long tag,
+                                      @Header(name = "x-death", required = false) List<Map<String, Object>> xDeath) throws IOException {
         System.out.println("\n📦 [WMS ADAPTER] Picked up Order: " + orderDTO.getOrderId() + " from Queue.");
 
         try (Socket socket = new Socket()) {
@@ -47,7 +53,7 @@ public class WmsAdapterListener {
                  BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))) {
 
             String dispatchCommand = "WMS_DISPATCH|" + orderDTO.getOrderId() + "|" + orderDTO.getClientId() + "|1|" + orderDTO.getAddress() + "\n";
-            System.out.println("🔌 [WMS ADAPTER] Sending dispatch to WMS TCP socket at localhost:9090");
+            System.out.println("🔌 [WMS ADAPTER] Sending dispatch to WMS TCP socket at " + wmsTcpHost + ":" + wmsTcpPort);
 
             writer.write(dispatchCommand);
             writer.flush();
@@ -56,16 +62,16 @@ public class WmsAdapterListener {
             System.out.println("✔ [WMS ADAPTER] Mock warehouse response: " + response);
 
             if (response != null && response.startsWith("ACK|")) {
-                rabbitTemplate.convertAndSend("order.tracking.queue", Map.of(
+                rabbitTemplate.convertAndSend(RabbitMQConfig.ORDER_TRACKING_QUEUE, Map.of(
                         "orderId", orderDTO.getOrderId(),
                         "clientId", orderDTO.getClientId(),
                         "address", orderDTO.getAddress(),
                         "stage", "WMS_ALLOCATED",
-                        "details", "Warehouse allocated order for pick and dispatch"
+                        "details", "Warehouse allocated order for pick and dispatch",
+                        "eventType", "WMS_ALLOCATED"
                 ));
 
                 rabbitTemplate.convertAndSend(RabbitMQConfig.ROS_ADAPTER_QUEUE, orderDTO);
-                RETRY_COUNTS.remove(orderDTO.getOrderId());
                 System.out.println("➡️ [WMS ADAPTER] Forwarded Order " + orderDTO.getOrderId() + " to ros.adapter.queue");
 
                 channel.basicAck(tag, false);
@@ -82,24 +88,33 @@ public class WmsAdapterListener {
             }
         } catch (IOException e) {
             String orderId = orderDTO.getOrderId();
-            int attempts = RETRY_COUNTS.merge(orderId, 1, Integer::sum);
+            int attempt = getAttempt(xDeath);
             String reason = "WMS socket failure: " + e.getMessage();
 
-            if (attempts <= 3) {
-                System.out.println("⚠️ [WMS ADAPTER] Retry " + attempts + " for order " + orderId + " after temporary failure.");
-                try {
-                    Thread.sleep(1500);
-                } catch (InterruptedException interruptedException) {
-                    Thread.currentThread().interrupt();
-                }
-                channel.basicNack(tag, false, true);
+            if (attempt < MAX_ATTEMPTS) {
+                System.out.println("⚠️ [WMS ADAPTER] Retry " + (attempt + 1) + " for order " + orderId + " after temporary failure.");
+                rabbitTemplate.convertAndSend(RabbitMQConfig.WMS_RETRY_QUEUE, orderDTO);
+                channel.basicAck(tag, false);
                 return;
             }
 
             publishCompensation(orderDTO, "WMS", reason);
-            RETRY_COUNTS.remove(orderId);
             channel.basicAck(tag, false);
         }
+    }
+
+    private int getAttempt(List<Map<String, Object>> xDeath) {
+        if (xDeath == null) {
+            return 1;
+        }
+        long retries = 0;
+        for (Map<String, Object> death : xDeath) {
+            Object count = death.get("count");
+            if (count instanceof Number number) {
+                retries += number.longValue();
+            }
+        }
+        return (int) retries + 1;
     }
 
     private void publishCompensation(OrderDTO orderDTO, String failedStage, String reason) {
@@ -111,8 +126,7 @@ public class WmsAdapterListener {
         );
 
         rabbitTemplate.convertAndSend(RabbitMQConfig.ORDER_COMPENSATION_QUEUE, compensation);
-        rabbitTemplate.convertAndSend(RabbitMQConfig.ORDER_DLQ, compensation);
-        rabbitTemplate.convertAndSend("order.tracking.queue", Map.of(
+        rabbitTemplate.convertAndSend(RabbitMQConfig.ORDER_TRACKING_QUEUE, Map.of(
                 "orderId", orderDTO.getOrderId(),
                 "clientId", orderDTO.getClientId(),
                 "stage", "FAILED_ATTEMPT",

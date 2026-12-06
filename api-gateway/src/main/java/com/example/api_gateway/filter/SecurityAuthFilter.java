@@ -15,55 +15,65 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 
 @Component
 public class SecurityAuthFilter implements GlobalFilter, Ordered {
 
-    @Value("${security.enforce-token:false}")
+    @Value("${security.enforce-token:true}")
     private boolean enforceToken;
 
-    @Value("${security.jwt-secret:swift-local-dev-secret}")
+    @Value("${security.jwt-secret:${JWT_SECRET:swift-local-dev-secret}}")
     private String jwtSecret;
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
-        ServerHttpRequest request = exchange.getRequest();
+        ServerHttpRequest request = exchange.getRequest().mutate()
+                .headers(headers -> {
+                    headers.remove("X-Authenticated-User");
+                    headers.remove("X-Authenticated-Role");
+                })
+                .build();
+        ServerWebExchange sanitizedExchange = exchange.mutate().request(request).build();
+
         String path = request.getPath().value();
         String method = request.getMethod() == null ? "" : request.getMethod().name();
 
-        if (HttpMethod.OPTIONS.matches(method) || path.startsWith("/api/auth/") || path.equals("/api/tracking/stream")) {
-            return chain.filter(exchange);
+        if (HttpMethod.OPTIONS.matches(method)
+                || path.equals("/api/auth")
+                || path.startsWith("/api/auth/")) {
+            return chain.filter(sanitizedExchange);
         }
 
         if (path.startsWith("/api/")) {
             String token = resolveToken(request);
-            if (enforceToken && (token == null || token.isBlank())) {
-                return reject(exchange, HttpStatus.UNAUTHORIZED, "Missing auth token");
+            boolean streamRequiresAuth = path.equals("/api/tracking/stream");
+
+            if ((enforceToken || streamRequiresAuth) && (token == null || token.isBlank())) {
+                return reject(sanitizedExchange, HttpStatus.UNAUTHORIZED, "Missing auth token");
             }
 
             if (token != null && !token.isBlank()) {
                 AuthController.TokenClaims claims = AuthController.validateToken(token, jwtSecret);
                 if (claims == null) {
-                    return reject(exchange, HttpStatus.UNAUTHORIZED, "Invalid auth token");
+                    return reject(sanitizedExchange, HttpStatus.UNAUTHORIZED, "Invalid auth token");
+                }
+
+                String requiredRole = requiredRole(path);
+                if (requiredRole != null && !requiredRole.equalsIgnoreCase(claims.role())) {
+                    return reject(sanitizedExchange, HttpStatus.FORBIDDEN, "Insufficient role");
                 }
 
                 ServerHttpRequest mutated = request.mutate()
                         .header("X-Authenticated-Role", claims.role())
                         .header("X-Authenticated-User", claims.username())
                         .build();
-                exchange = exchange.mutate().request(mutated).build();
-            }
-
-            if (!enforceToken) {
-                String roleHeader = request.getHeaders().getFirst("X-Authenticated-Role");
-                if (roleHeader != null && !roleHeader.isBlank()) {
-                    ServerHttpRequest mutated = request.mutate().header("X-Authenticated-Role", roleHeader).build();
-                    exchange = exchange.mutate().request(mutated).build();
-                }
+                sanitizedExchange = sanitizedExchange.mutate().request(mutated).build();
             }
         }
 
-        return chain.filter(exchange);
+        return chain.filter(sanitizedExchange);
     }
 
     private String resolveToken(ServerHttpRequest request) {
@@ -86,10 +96,25 @@ public class SecurityAuthFilter implements GlobalFilter, Ordered {
         for (String pair : query.split("&")) {
             String[] keyValue = pair.split("=", 2);
             if (keyValue.length == 2 && "token".equalsIgnoreCase(keyValue[0])) {
-                return keyValue[1];
+                return URLDecoder.decode(keyValue[1], StandardCharsets.UTF_8);
             }
         }
 
+        return null;
+    }
+
+    private String requiredRole(String path) {
+        if (path.equals("/api/v1/orders")
+                || path.startsWith("/api/v1/orders/")
+                || path.equals("/api/orders")
+                || path.startsWith("/api/orders/")
+                || path.equals("/api/tracking")
+                || path.startsWith("/api/tracking/")) {
+            return "CLIENT";
+        }
+        if (path.equals("/api/driver") || path.startsWith("/api/driver/")) {
+            return "DRIVER";
+        }
         return null;
     }
 

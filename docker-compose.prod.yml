@@ -33,6 +33,8 @@ services:
     image: ghcr.io/pamaliweerasinghe/swiftlogistics-order-intake:latest
     ports:
       - "8001:8001"
+    volumes:
+      - ./data:/app/data
     environment:
       SPRING_RABBITMQ_HOST: rabbitmq
       SPRING_RABBITMQ_PORT: 5672
@@ -119,6 +121,8 @@ services:
     image: ghcr.io/pamaliweerasinghe/swiftlogistics-route-driver-service:latest
     ports:
       - "8006:8006"
+    volumes:
+      - ./data:/app/data
     environment:
       SPRING_RABBITMQ_HOST: rabbitmq
       SPRING_RABBITMQ_PORT: 5672
@@ -135,6 +139,8 @@ services:
     image: ghcr.io/pamaliweerasinghe/swiftlogistics-notification-tracking-service:latest
     ports:
       - "8007:8007"
+    volumes:
+      - ./data:/app/data
     environment:
       SPRING_RABBITMQ_HOST: rabbitmq
       SPRING_RABBITMQ_PORT: 5672
@@ -151,6 +157,8 @@ services:
     image: ghcr.io/pamaliweerasinghe/swiftlogistics-cms-mock:latest
     ports:
       - "8080:8080"
+    volumes:
+      - ./data:/app/data
     environment:
       JAVA_TOOL_OPTIONS: "-Xmx192m"
     networks:
@@ -161,6 +169,8 @@ services:
     ports:
       - "8081:8081"
       - "9090:9090"
+    volumes:
+      - ./data:/app/data
     environment:
       JAVA_TOOL_OPTIONS: "-Xmx192m"
     networks:
@@ -170,6 +180,8 @@ services:
     image: ghcr.io/pamaliweerasinghe/swiftlogistics-mock-ros-cloud:latest
     ports:
       - "8082:8082"
+    volumes:
+      - ./data:/app/data
     environment:
       JAVA_TOOL_OPTIONS: "-Xmx192m"
     networks:

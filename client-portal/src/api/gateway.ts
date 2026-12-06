@@ -39,6 +39,12 @@ export interface NotificationAlert {
     message: string;
 }
 
+export interface AuthResponse {
+    token: string;
+    role: string;
+    username: string;
+}
+
 export interface TrackingStreamEvent {
     type?: string;
     order?: TrackedOrder;
@@ -47,11 +53,40 @@ export interface TrackingStreamEvent {
     notifications?: NotificationAlert[];
 }
 
+export function getSessionToken(): string | null {
+    return sessionStorage.getItem('token')
+        || sessionStorage.getItem('jwt')
+        || sessionStorage.getItem('jwtToken')
+        || sessionStorage.getItem('JWT')
+        || sessionStorage.getItem('authToken');
+}
+
+function authenticatedHeaders(contentType = false): HeadersInit {
+    const headers: Record<string, string> = {};
+    const token = getSessionToken();
+    if (contentType) headers['Content-Type'] = 'application/json';
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    return headers;
+}
+
+export async function login(username: string, password: string, role: 'CLIENT' | 'DRIVER', clientId?: string): Promise<AuthResponse> {
+    const response = await fetch(`${GATEWAY_BASE_URL}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password, role, ...(clientId ? { clientId } : {}) }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+        throw new Error(data.error || `Login failed (HTTP ${response.status})`);
+    }
+    return data as AuthResponse;
+}
+
 // 1. Submit Order -> API Gateway (:8000) -> Order Intake (:8001)
 export async function submitOrder(payload: OrderRequest): Promise<void> {
     const response = await fetch(`${GATEWAY_BASE_URL}/api/v1/orders`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authenticatedHeaders(true),
         body: JSON.stringify(payload),
     });
 
@@ -62,20 +97,27 @@ export async function submitOrder(payload: OrderRequest): Promise<void> {
 
 // 2. Fetch Live Order Progress -> API Gateway (:8000) -> Tracking Service (:8007)
 export async function fetchTrackedOrders(): Promise<TrackedOrder[]> {
-    const response = await fetch(`${GATEWAY_BASE_URL}/api/tracking/orders`);
+    const response = await fetch(`${GATEWAY_BASE_URL}/api/tracking/orders`, {
+        headers: authenticatedHeaders(),
+    });
     if (!response.ok) return [];
     return response.json();
 }
 
 // 3. Fetch Customer SMS/Email Notifications -> API Gateway (:8000) -> Tracking Service (:8007)
 export async function fetchNotifications(): Promise<NotificationAlert[]> {
-    const response = await fetch(`${GATEWAY_BASE_URL}/api/tracking/notifications`);
+    const response = await fetch(`${GATEWAY_BASE_URL}/api/tracking/notifications`, {
+        headers: authenticatedHeaders(),
+    });
     if (!response.ok) return [];
     return response.json();
 }
 
 export function openTrackingStream(onUpdate: (event: TrackingStreamEvent) => void): EventSource {
-    const connection = new EventSource(`${GATEWAY_BASE_URL}/api/tracking/stream`);
+    const token = getSessionToken();
+    const streamUrl = new URL(`${GATEWAY_BASE_URL}/api/tracking/stream`);
+    if (token) streamUrl.searchParams.set('token', token);
+    const connection = new EventSource(streamUrl.toString());
     connection.onmessage = (event) => {
         try {
             onUpdate(JSON.parse(event.data));
@@ -91,7 +133,7 @@ export function openTrackingStream(onUpdate: (event: TrackingStreamEvent) => voi
         }
     });
     connection.onerror = () => {
-        connection.close();
+        // Native EventSource retries the connection automatically.
     };
     return connection;
 }

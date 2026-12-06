@@ -15,15 +15,15 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 @Component
 public class RosAdapterListener {
 
-    private static final ConcurrentHashMap<String, Integer> RETRY_COUNTS = new ConcurrentHashMap<>();
+    private static final int MAX_ATTEMPTS = 3;
 
     @Value("${ros.api.url}")
     private String rosApiUrl;
@@ -36,8 +36,14 @@ public class RosAdapterListener {
 
     private final WebClient webClient = WebClient.builder().build();
 
+    public void handleRouteOptimization(OrderDTO orderDTO, Channel channel, long tag) throws IOException {
+        handleRouteOptimization(orderDTO, channel, tag, null);
+    }
+
     @RabbitListener(queues = RabbitMQConfig.ROS_ADAPTER_QUEUE)
-    public void handleRouteOptimization(OrderDTO orderDTO, Channel channel, @Header(AmqpHeaders.DELIVERY_TAG) long tag) throws IOException {
+    public void handleRouteOptimization(OrderDTO orderDTO, Channel channel,
+                                        @Header(AmqpHeaders.DELIVERY_TAG) long tag,
+                                        @Header(name = "x-death", required = false) List<Map<String, Object>> xDeath) throws IOException {
         System.out.println("\n🗺️ [ROS ADAPTER] Picked up Order: " + orderDTO.getOrderId());
 
         Map<String, Object> vendorRequest = Map.of(
@@ -59,7 +65,7 @@ public class RosAdapterListener {
                    .bodyValue(vendorRequest)
                    .retrieve()
                    .bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {})
-                   .block();
+                   .block(Duration.ofSeconds(5));
 
             System.out.println("✔ [ROS ADAPTER] Cloud ROS Confirmed: " + rosResponse);
 
@@ -75,36 +81,45 @@ public class RosAdapterListener {
             rabbitTemplate.convertAndSend(RabbitMQConfig.DRIVER_DISPATCH_QUEUE, driverManifestPayload);
             System.out.println("➡️ [ROS ADAPTER] Forwarded Manifest for " + orderDTO.getOrderId() + " to driver.dispatch.queue");
 
-            rabbitTemplate.convertAndSend("order.tracking.queue", Map.of(
+            rabbitTemplate.convertAndSend(RabbitMQConfig.ORDER_TRACKING_QUEUE, Map.of(
                    "orderId", orderDTO.getOrderId(),
                    "clientId", orderDTO.getClientId(),
                    "stage", "ROUTE_OPTIMIZED",
-                   "details", "Assigned Vehicle: " + driverManifestPayload.get("assignedVehicle")
+                   "details", "Assigned Vehicle: " + driverManifestPayload.get("assignedVehicle"),
+                   "eventType", "ROUTE_OPTIMIZED"
             ));
 
-            RETRY_COUNTS.remove(orderDTO.getOrderId());
             channel.basicAck(tag, false);
 
         } catch (Exception e) {
             String orderId = orderDTO.getOrderId();
-            int attempts = RETRY_COUNTS.merge(orderId, 1, Integer::sum);
+            int attempt = getAttempt(xDeath);
             String reason = "ROS optimization call failed: " + e.getMessage();
 
-            if (attempts <= 3) {
-                System.out.println("⚠️ [ROS ADAPTER] Retry " + attempts + " for order " + orderId + " after temporary failure.");
-                try {
-                   Thread.sleep(1500);
-                } catch (InterruptedException interruptedException) {
-                   Thread.currentThread().interrupt();
-                }
-                channel.basicNack(tag, false, true);
+            if (attempt < MAX_ATTEMPTS) {
+                System.out.println("⚠️ [ROS ADAPTER] Retry " + (attempt + 1) + " for order " + orderId + " after temporary failure.");
+                rabbitTemplate.convertAndSend(RabbitMQConfig.ROS_RETRY_QUEUE, orderDTO);
+                channel.basicAck(tag, false);
                 return;
             }
 
             publishCompensation(orderDTO, "ROS", reason);
-            RETRY_COUNTS.remove(orderId);
             channel.basicAck(tag, false);
         }
+    }
+
+    private int getAttempt(List<Map<String, Object>> xDeath) {
+        if (xDeath == null) {
+            return 1;
+        }
+        long retries = 0;
+        for (Map<String, Object> death : xDeath) {
+            Object count = death.get("count");
+            if (count instanceof Number number) {
+                retries += number.longValue();
+            }
+        }
+        return (int) retries + 1;
     }
 
     private void publishCompensation(OrderDTO orderDTO, String failedStage, String reason) {
@@ -116,8 +131,7 @@ public class RosAdapterListener {
         );
 
         rabbitTemplate.convertAndSend(RabbitMQConfig.ORDER_COMPENSATION_QUEUE, compensation);
-        rabbitTemplate.convertAndSend(RabbitMQConfig.ORDER_DLQ, compensation);
-        rabbitTemplate.convertAndSend("order.tracking.queue", Map.of(
+        rabbitTemplate.convertAndSend(RabbitMQConfig.ORDER_TRACKING_QUEUE, Map.of(
                 "orderId", orderDTO.getOrderId(),
                 "clientId", orderDTO.getClientId(),
                 "stage", "FAILED_ATTEMPT",

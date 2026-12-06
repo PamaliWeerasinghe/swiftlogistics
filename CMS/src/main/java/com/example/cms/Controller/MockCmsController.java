@@ -17,15 +17,21 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.ParserConfigurationException;
+import org.w3c.dom.Document;
+import org.xml.sax.InputSource;
+import java.io.StringReader;
 
 @RestController
 // Allow your frontend to talk to this backend if they run on different configurations
-@CrossOrigin(origins = "*")
 public class MockCmsController {
 
     private static final Path CONTRACTS_PATH = Path.of("./data/cms-contracts.json");
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private final List<Map<String, String>> contractDatabase = new ArrayList<>();
+    private final List<Map<String, String>> contractDatabase = new CopyOnWriteArrayList<>();
     private boolean isSystemOnline = true;
 
     @PostConstruct
@@ -77,7 +83,7 @@ public class MockCmsController {
                         "      <ord:OrderResponse>\n" +
                         "         <ord:Status>SUCCESS</ord:Status>\n" +
                         "         <ord:Message>Contract registered and ledger billed successfully.</ord:Message>\n" +
-                        "         <ord:ProcessedOrderId>" + orderId + "</ord:ProcessedOrderId>\n" +
+                        "         <ord:ProcessedOrderId>" + escapeXml(orderId) + "</ord:ProcessedOrderId>\n" +
                         "      </ord:OrderResponse>\n" +
                         "   </soapenv:Body>\n" +
                         "</soapenv:Envelope>";
@@ -125,24 +131,51 @@ public class MockCmsController {
         ));
     }
 
-    private void persistContracts() {
+    private synchronized void persistContracts() {
+        Path temp = null;
         try {
             Files.createDirectories(CONTRACTS_PATH.getParent());
-            Path temp = CONTRACTS_PATH.resolveSibling(CONTRACTS_PATH.getFileName() + ".tmp");
+            temp = Files.createTempFile(CONTRACTS_PATH.getParent(), CONTRACTS_PATH.getFileName().toString(), ".tmp");
             objectMapper.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), contractDatabase);
             Files.move(temp, CONTRACTS_PATH, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            temp = null;
         } catch (IOException e) {
             System.err.println("[CMS] Failed to persist contracts: " + e.getMessage());
+        } finally {
+            if (temp != null) {
+                try { Files.deleteIfExists(temp); } catch (IOException ignored) { }
+            }
         }
     }
 
     private String extractTagValue(String xml, String tagName) {
         try {
-            int start = xml.indexOf("<" + tagName + ">") + ("<" + tagName + ">").length();
-            int end = xml.indexOf("</" + tagName + ">");
-            return xml.substring(start, end);
+            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
+            factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+            factory.setAttribute("http://javax.xml.XMLConstants/property/accessExternalDTD", "");
+            factory.setAttribute("http://javax.xml.XMLConstants/property/accessExternalSchema", "");
+            factory.setXIncludeAware(false);
+            factory.setExpandEntityReferences(false);
+            factory.setNamespaceAware(true);
+
+            DocumentBuilder builder = factory.newDocumentBuilder();
+            Document document = builder.parse(new InputSource(new StringReader(xml)));
+            String localName = tagName.substring(tagName.indexOf(':') + 1);
+            org.w3c.dom.NodeList nodes = document.getElementsByTagNameNS("*", localName);
+            return nodes.getLength() > 0 ? nodes.item(0).getTextContent().trim() : "UNKNOWN";
         } catch (Exception e) {
             return "UNKNOWN";
         }
+    }
+
+    private static String escapeXml(String value) {
+        if (value == null) return "";
+        return value.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&apos;");
     }
 }

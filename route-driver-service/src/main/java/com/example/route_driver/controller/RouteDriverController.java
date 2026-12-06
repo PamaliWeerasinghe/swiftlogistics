@@ -27,7 +27,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 @RestController
 @RequestMapping("/api/driver")
-@CrossOrigin(origins = "*")
 public class RouteDriverController {
 
     private static final Path DRIVER_MANIFESTS_PATH = Path.of("./data/driver-manifests.json");
@@ -59,14 +58,20 @@ public class RouteDriverController {
        }
     }
 
-    private void persistManifests() {
+    private synchronized void persistManifests() {
+       Path temp = null;
        try {
            Files.createDirectories(DRIVER_MANIFESTS_PATH.getParent());
-           Path temp = DRIVER_MANIFESTS_PATH.resolveSibling(DRIVER_MANIFESTS_PATH.getFileName() + ".tmp");
+           temp = Files.createTempFile(DRIVER_MANIFESTS_PATH.getParent(), DRIVER_MANIFESTS_PATH.getFileName().toString(), ".tmp");
            objectMapper.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), activeManifests);
            Files.move(temp, DRIVER_MANIFESTS_PATH, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+           temp = null;
        } catch (IOException e) {
            System.err.println("[ROUTE DRIVER] Failed to persist manifests: " + e.getMessage());
+       } finally {
+           if (temp != null) {
+               try { Files.deleteIfExists(temp); } catch (IOException ignored) { }
+           }
        }
     }
 
@@ -228,6 +233,13 @@ public class RouteDriverController {
                 if (reroutePayload.get("address") != null && !String.valueOf(reroutePayload.get("address")).isBlank()) {
                     item.put("address", reroutePayload.get("address"));
                 }
+                String rerouteAddress = String.valueOf(item.getOrDefault("address", "Colombo"));
+                double rerouteDestLat = 6.8800 + (Math.abs(rerouteAddress.hashCode()) % 60) / 1000.0;
+                double rerouteDestLng = 79.8550 + (Math.abs(orderId.hashCode()) % 45) / 1000.0;
+                item.put("destLat", rerouteDestLat);
+                item.put("destLng", rerouteDestLng);
+                item.put("currentLat", item.getOrDefault("currentLat", item.get("originLat")));
+                item.put("currentLng", item.getOrDefault("currentLng", item.get("originLng")));
                 persistManifests();
 
                 Map<String, Object> trackingEvent = new HashMap<>();

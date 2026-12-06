@@ -27,7 +27,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 @RestController
 @RequestMapping("/api/tracking")
-@CrossOrigin(origins = "*")
 public class TrackingController {
 
     private static final Path TRACKING_STATE_PATH = Path.of("./data/tracking-state.json");
@@ -35,6 +34,7 @@ public class TrackingController {
     private final RabbitTemplate rabbitTemplate;
     private final Map<String, Map<String, Object>> orderTrackingStore = new ConcurrentHashMap<>();
     private final List<Map<String, Object>> notificationFeed = new CopyOnWriteArrayList<>();
+    private static final int NOTIFICATION_FEED_LIMIT = 100;
     private final CopyOnWriteArrayList<SseEmitter> activeSubscribers = new CopyOnWriteArrayList<>();
 
     @Autowired
@@ -67,6 +67,7 @@ public class TrackingController {
                             notificationFeed.add((Map<String, Object>) map);
                         }
                     }
+                    trimNotificationFeed();
                 }
             }
         } catch (IOException e) {
@@ -74,17 +75,23 @@ public class TrackingController {
         }
     }
 
-    private void persistState() {
+    private synchronized void persistState() {
+        Path temp = null;
         try {
             Files.createDirectories(TRACKING_STATE_PATH.getParent());
-            Path temp = TRACKING_STATE_PATH.resolveSibling(TRACKING_STATE_PATH.getFileName() + ".tmp");
+            temp = Files.createTempFile(TRACKING_STATE_PATH.getParent(), TRACKING_STATE_PATH.getFileName().toString(), ".tmp");
             Map<String, Object> state = new HashMap<>();
             state.put("orders", orderTrackingStore);
             state.put("notifications", notificationFeed);
             objectMapper.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), state);
             Files.move(temp, TRACKING_STATE_PATH, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            temp = null;
         } catch (IOException e) {
             System.err.println("[TRACKING] Failed to persist state: " + e.getMessage());
+        } finally {
+            if (temp != null) {
+                try { Files.deleteIfExists(temp); } catch (IOException ignored) { }
+            }
         }
     }
 
@@ -93,10 +100,14 @@ public class TrackingController {
             "CMS_VERIFIED", 2,
             "WMS_ALLOCATED", 3,
             "ROUTE_OPTIMIZED", 4,
+            "ROUTE_UPDATED", 4,
             "IN_TRANSIT", 5,
             "DELIVERED", 6,
-            "FAILED_ATTEMPT", 6
+            "FAILED_ATTEMPT", 6,
+            "ROLLED_BACK", 7
     );
+
+    private static final Set<String> OVERRIDE_STAGES = Set.of("ROLLED_BACK", "FAILED_ATTEMPT", "ROUTE_UPDATED");
 
     @RabbitListener(queues = RabbitMQConfig.ORDER_TRACKING_QUEUE)
     @SuppressWarnings("unchecked")
@@ -136,7 +147,7 @@ public class TrackingController {
                 } else {
                     int incomingRank = STAGE_RANK.getOrDefault(stage, 1);
                     int currentRank = (int) existing.getOrDefault("currentRank", 0);
-                    if (incomingRank >= currentRank) {
+                    if (incomingRank >= currentRank || OVERRIDE_STAGES.contains(stage)) {
                         existing.put("currentStage", stage);
                         existing.put("currentRank", incomingRank);
                         existing.put("latestDetails", details);
@@ -168,6 +179,7 @@ public class TrackingController {
             latestNotification.put("stage", stage);
             latestNotification.put("message", alertMsg);
             notificationFeed.add(0, latestNotification);
+            trimNotificationFeed();
             Map<String, Object> updatedOrder = orderTrackingStore.get(orderId);
             persistState();
             broadcastTrackingUpdate(updatedOrder, latestNotification);
@@ -187,6 +199,12 @@ public class TrackingController {
             rabbitTemplate.convertAndSend(RabbitMQConfig.ORDER_DLQ, failedEvent);
             persistState();
             channel.basicNack(tag, false, false);
+        }
+    }
+
+    private void trimNotificationFeed() {
+        while (notificationFeed.size() > NOTIFICATION_FEED_LIMIT) {
+            notificationFeed.remove(notificationFeed.size() - 1);
         }
     }
 
