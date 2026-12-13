@@ -39,6 +39,24 @@ public class WmsAdapterListener {
         processWarehouseOrder(orderDTO, channel, tag, null);
     }
 
+    public static String formatDispatchCommand(OrderDTO orderDTO) {
+        if (orderDTO == null || isBlank(orderDTO.getOrderId()) || isBlank(orderDTO.getClientId()) || isBlank(orderDTO.getAddress())) {
+            throw new IllegalArgumentException("orderId, clientId, and address are required");
+        }
+        return "WMS_DISPATCH|" + orderDTO.getOrderId() + "|" + orderDTO.getClientId() + "|1|" + orderDTO.getAddress() + "\n";
+    }
+
+    public static String parseResponse(String response) {
+        if (response == null || response.isBlank()) throw new IllegalArgumentException("WMS returned an empty response");
+        if (response.startsWith("ACK|")) return response.substring(4);
+        if (response.startsWith("ERR|")) throw new IllegalArgumentException("WMS rejected dispatch: " + response);
+        throw new IllegalArgumentException("Unexpected WMS response: " + response);
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
     @RabbitListener(queues = WMS_ADAPTER_QUEUE)
     public void processWarehouseOrder(OrderDTO orderDTO, Channel channel,
                                       @Header(AmqpHeaders.DELIVERY_TAG) long tag,
@@ -52,7 +70,7 @@ public class WmsAdapterListener {
             try (BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));
                  BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))) {
 
-            String dispatchCommand = "WMS_DISPATCH|" + orderDTO.getOrderId() + "|" + orderDTO.getClientId() + "|1|" + orderDTO.getAddress() + "\n";
+            String dispatchCommand = formatDispatchCommand(orderDTO);
             System.out.println("🔌 [WMS ADAPTER] Sending dispatch to WMS TCP socket at " + wmsTcpHost + ":" + wmsTcpPort);
 
             writer.write(dispatchCommand);
@@ -94,12 +112,12 @@ public class WmsAdapterListener {
             if (attempt < MAX_ATTEMPTS) {
                 System.out.println("⚠️ [WMS ADAPTER] Retry " + (attempt + 1) + " for order " + orderId + " after temporary failure.");
                 rabbitTemplate.convertAndSend(RabbitMQConfig.WMS_RETRY_QUEUE, orderDTO);
-                channel.basicAck(tag, false);
+                channel.basicNack(tag, false, false);
                 return;
             }
 
             publishCompensation(orderDTO, "WMS", reason);
-            channel.basicAck(tag, false);
+            channel.basicNack(tag, false, false);
         }
     }
 

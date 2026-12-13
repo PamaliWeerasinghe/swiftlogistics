@@ -145,11 +145,18 @@ public class RouteDriverController {
 
     // 3. MOBILE APP ENDPOINT: Driver updates delivery status & Proof of Delivery (PoD)
     @PostMapping("/manifests/{orderId}/status")
+    public static boolean isValidDeliveryStatus(String status) {
+        return "IN_TRANSIT".equals(status) || "DELIVERED".equals(status) || "FAILED_ATTEMPT".equals(status);
+    }
+
     public ResponseEntity<Map<String, Object>> updateDeliveryStatus(
             @PathVariable String orderId,
             @RequestBody Map<String, String> statusUpdate) {
 
-        String newStatus = statusUpdate.getOrDefault("status", "IN_TRANSIT");
+        String newStatus = statusUpdate == null ? "" : statusUpdate.getOrDefault("status", "");
+        if (!isValidDeliveryStatus(newStatus)) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Invalid delivery status", "status", newStatus));
+        }
         String podNotes = statusUpdate.getOrDefault("podNotes", "Updated via Driver Mobile App");
         String failureReason = statusUpdate.getOrDefault("failureReason", "");
         String signatureBase64 = statusUpdate.getOrDefault("signatureBase64", "");

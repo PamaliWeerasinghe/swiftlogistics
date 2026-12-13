@@ -79,7 +79,7 @@ export default function App() {
   useEffect(() => {
     if (!authenticated) return;
 
-    refreshData();
+    const initialRefresh = window.setTimeout(refreshData, 0);
     const stream = openTrackingStream((event) => {
       if (event.orders) {
         setOrders(filterOrders(Object.values(event.orders)));
@@ -102,7 +102,10 @@ export default function App() {
       }
     });
 
-    return () => stream.close();
+    return () => {
+      window.clearTimeout(initialRefresh);
+      stream.close();
+    };
   }, [authenticated, clientId]);
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -245,10 +248,11 @@ export default function App() {
 
               <form onSubmit={handlePlaceOrder} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label htmlFor="order-reference" className="block text-xs font-medium text-slate-300 mb-1.5">
                     Order Reference ID
                   </label>
                   <input
+                      id="order-reference"
                       type="text"
                       value={orderId}
                       onChange={(e) => setOrderId(e.target.value)}
@@ -258,10 +262,11 @@ export default function App() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label htmlFor="corporate-client-id" className="block text-xs font-medium text-slate-300 mb-1.5">
                     Corporate Client ID
                   </label>
                   <input
+                      id="corporate-client-id"
                       type="text"
                       value={clientId}
                       readOnly
@@ -271,10 +276,11 @@ export default function App() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label htmlFor="delivery-address" className="block text-xs font-medium text-slate-300 mb-1.5">
                     Recipient Delivery Address
                   </label>
                   <textarea
+                      id="delivery-address"
                       rows={3}
                       value={address}
                       onChange={(e) => setAddress(e.target.value)}

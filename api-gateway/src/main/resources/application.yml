@@ -19,6 +19,7 @@ spring:
                 allowedOriginPatterns:
                   - "http://localhost:*"
                   - "http://127.0.0.1:*"
+                  - "https://swift-client.vercel.app"
                   - "https://*.vercel.app"
                   - "https://*.trycloudflare.com"
                 allowedMethods:

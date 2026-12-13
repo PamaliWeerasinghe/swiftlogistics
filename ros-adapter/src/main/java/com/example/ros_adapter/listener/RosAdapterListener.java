@@ -31,13 +31,38 @@ public class RosAdapterListener {
     @Value("${ros.api.key}")
     private String rosApiKey;
 
-    @Autowired
-    private RabbitTemplate rabbitTemplate;
+    private final WebClient webClient;
+    private final RabbitTemplate rabbitTemplate;
 
-    private final WebClient webClient = WebClient.builder().build();
+    @Autowired
+    public RosAdapterListener(RabbitTemplate rabbitTemplate) {
+        this.rabbitTemplate = rabbitTemplate;
+        this.webClient = WebClient.builder().build();
+    }
+
+    public RosAdapterListener(RabbitTemplate rabbitTemplate, WebClient webClient) {
+        this.rabbitTemplate = rabbitTemplate;
+        this.webClient = webClient;
+    }
 
     public void handleRouteOptimization(OrderDTO orderDTO, Channel channel, long tag) throws IOException {
         handleRouteOptimization(orderDTO, channel, tag, null);
+    }
+
+    public static Map<String, Object> buildVendorRequest(OrderDTO orderDTO) {
+        if (orderDTO == null || orderDTO.getOrderId() == null || orderDTO.getOrderId().isBlank()
+                || orderDTO.getClientId() == null || orderDTO.getClientId().isBlank()
+                || orderDTO.getAddress() == null || orderDTO.getAddress().isBlank()) {
+            throw new IllegalArgumentException("orderId, clientId, and address are required");
+        }
+        return Map.of(
+                "orderId", orderDTO.getOrderId(),
+                "clientId", orderDTO.getClientId(),
+                "deliveryAddress", orderDTO.getAddress(),
+                "originDepot", "SwiftLogistics Central Warehouse - Colombo",
+                "availableVehicles", List.of("VAN-CMB-01", "VAN-CMB-04", "TRUCK-WP-02"),
+                "optimizationGoal", "MINIMIZE_TRANSIT_TIME"
+        );
     }
 
     @RabbitListener(queues = RabbitMQConfig.ROS_ADAPTER_QUEUE)
@@ -46,14 +71,7 @@ public class RosAdapterListener {
                                         @Header(name = "x-death", required = false) List<Map<String, Object>> xDeath) throws IOException {
         System.out.println("\n🗺️ [ROS ADAPTER] Picked up Order: " + orderDTO.getOrderId());
 
-        Map<String, Object> vendorRequest = Map.of(
-                "orderId", orderDTO.getOrderId(),
-                "clientId", orderDTO.getClientId(),
-                "deliveryAddress", orderDTO.getAddress(),
-                "originDepot", "SwiftLogistics Central Warehouse - Colombo",
-                "availableVehicles", List.of("VAN-CMB-01", "VAN-CMB-04", "TRUCK-WP-02"),
-                "optimizationGoal", "MINIMIZE_TRANSIT_TIME"
-        );
+        Map<String, Object> vendorRequest = buildVendorRequest(orderDTO);
 
         Map<String, Object> driverManifestPayload = new HashMap<>();
 
@@ -99,12 +117,12 @@ public class RosAdapterListener {
             if (attempt < MAX_ATTEMPTS) {
                 System.out.println("⚠️ [ROS ADAPTER] Retry " + (attempt + 1) + " for order " + orderId + " after temporary failure.");
                 rabbitTemplate.convertAndSend(RabbitMQConfig.ROS_RETRY_QUEUE, orderDTO);
-                channel.basicAck(tag, false);
+                channel.basicNack(tag, false, false);
                 return;
             }
 
             publishCompensation(orderDTO, "ROS", reason);
-            channel.basicAck(tag, false);
+            channel.basicNack(tag, false, false);
         }
     }
 

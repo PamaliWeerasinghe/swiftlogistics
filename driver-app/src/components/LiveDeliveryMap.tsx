@@ -98,7 +98,6 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
     // Animate Van Movement when Driver starts transit ("IN_TRANSIT")
     useEffect(() => {
         if (status === 'DELIVERED') {
-            setProgress(100);
             vanMarkerRef.current?.setLatLng([destLat, destLng]);
             travelledLineRef.current?.setLatLngs([
                 [originLat, originLng],

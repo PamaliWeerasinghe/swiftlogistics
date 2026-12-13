@@ -51,6 +51,10 @@ public class OrderProcessListener {
     public void orderListener(OrderDTO orderDTO, Channel channel,
                               @Header(AmqpHeaders.DELIVERY_TAG) long tag,
                               @Header(name = "x-death", required = false) List<Map<String, Object>> xDeath) throws IOException {
+        if (orderDTO == null) {
+            channel.basicNack(tag, false, false);
+            return;
+        }
         System.out.println("\n [ORDER LISTENER] Grabbed Order: "+ orderDTO.getOrderId());
         try {
             rabbitTemplate.convertAndSend(cms_adapter_queue, orderDTO);
@@ -60,7 +64,7 @@ public class OrderProcessListener {
             int attempt = getAttempt(xDeath);
             if (attempt < MAX_ATTEMPTS) {
                 rabbitTemplate.convertAndSend(RabbitMQConfig.ORDER_INTAKE_RETRY_QUEUE, orderDTO);
-                channel.basicAck(tag, false);
+                channel.basicNack(tag, false, false);
                 return;
             }
 
@@ -79,7 +83,7 @@ public class OrderProcessListener {
                     "details", reason,
                     "eventType", "FAILED_ATTEMPT"
             ));
-            channel.basicAck(tag, false);
+            channel.basicNack(tag, false, false);
         }
     }
 
