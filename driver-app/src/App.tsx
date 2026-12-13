@@ -126,9 +126,12 @@ export default function App() {
 
   useEffect(() => {
     if (!authenticated) return;
-    loadManifests();
+    const initialLoad = window.setTimeout(loadManifests, 0);
     const interval = setInterval(loadManifests, 2000);
-    return () => clearInterval(interval);
+    return () => {
+      window.clearTimeout(initialLoad);
+      clearInterval(interval);
+    };
   }, [authenticated]);
 
   const handleLogin = async (e: React.FormEvent) => {

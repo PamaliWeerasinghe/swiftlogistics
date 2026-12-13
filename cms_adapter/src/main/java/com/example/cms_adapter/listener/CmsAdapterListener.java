@@ -31,8 +31,12 @@ public class CmsAdapterListener {
 
     @Autowired
     public CmsAdapterListener(RabbitTemplate rabbitTemplate){
+        this(rabbitTemplate, WebClient.builder().build());
+    }
+
+    public CmsAdapterListener(RabbitTemplate rabbitTemplate, WebClient webClient){
         this.rabbitTemplate = rabbitTemplate;
-        this.webClient = WebClient.builder().build();
+        this.webClient = webClient;
     }
 
     public void getOrdersFromCmsQueue(OrderDTO orderDTO, Channel channel, long tag) throws IOException {
@@ -79,12 +83,12 @@ public class CmsAdapterListener {
             if (attempt < MAX_ATTEMPTS) {
                 System.out.println("⚠️ [CMS Adapter] Retry " + (attempt + 1) + " for order " + orderId + " after temporary failure.");
                 rabbitTemplate.convertAndSend(RabbitMQConfig.CMS_RETRY_QUEUE, orderDTO);
-                channel.basicAck(tag, false);
+                channel.basicNack(tag, false, false);
                 return;
             }
 
             publishCompensation(orderDTO, "CMS", reason);
-            channel.basicAck(tag, false);
+            channel.basicNack(tag, false, false);
         }
     }
 
